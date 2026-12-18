@@ -3,7 +3,7 @@
 // فلا نلمس كاش أي تطبيق آخر مستضاف على نفس الدومين.
 // ولا يُسجَّل داخل تطبيق أندرويد (الذي يخدم من 127.0.0.1) حتى لا يقدّم نسخة قديمة بعد التحديث.
 const PREFIX = 'pdf2word-';
-const CACHE = PREFIX + '1.1.2';
+const CACHE = PREFIX + '1.1.3';
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll([

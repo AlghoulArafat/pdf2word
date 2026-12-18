@@ -61,13 +61,37 @@ export async function listModels(key) {
   return models;
 }
 
-/** يختار موديل رؤية مناسبًا من القائمة (يفضّل flash) */
+/**
+ * يختار موديل رؤية من القائمة التي يرجعها ListModels.
+ * يستبعد الموديلات غير المتعددة الوسائط (embedding/aqa/imagen/veo/tts/audio)،
+ * ويرتّب: flash ثم flash-lite ثم pro، والأحدث رقمًا أولًا.
+ */
 export function pickVisionModel(models) {
-  const names = models.map(m => m.name);
-  const prefs = [/^gemini-2\.5-flash$/, /^gemini-2\.0-flash$/, /flash$/, /pro$/];
-  for (const p of prefs) {
-    const hit = names.find(n => p.test(n));
-    if (hit) return hit;
-  }
-  return names[0] || null;
+  const bad = /embedding|aqa|imagen|veo|tts|audio|image-generation|learnlm/i;
+  const cands = models
+    .filter(m => m.methods.includes('generateContent'))
+    .filter(m => /^gemini/i.test(m.name) && !bad.test(m.name));
+  if (!cands.length) return null;
+  const score = m => {
+    const n = m.name;
+    const ver = (n.match(/(\d+)\.(\d+)/) || [0, 0, 0]).slice(1).map(Number);
+    let s = ver[0] * 100 + ver[1];
+    if (/flash-lite/.test(n)) s += 40;
+    else if (/flash/.test(n)) s += 60;
+    else if (/pro/.test(n)) s += 20;
+    if (/preview|exp/.test(n)) s -= 5;
+    return s;
+  };
+  cands.sort((a, b) => score(b) - score(a));
+  return cands[0].name;
+}
+
+/** يحدّد الموديل: يحتفظ بالمحفوظ إن كان موجودًا فعلًا، وإلا يجلب القائمة ويختار */
+export async function resolveModel(key, current) {
+  const models = await listModels(key);
+  if (!models.length) throw new Error('لا توجد موديلات متاحة لهذا المفتاح');
+  if (current && models.some(m => m.name === current)) return current;
+  const pick = pickVisionModel(models);
+  if (!pick) throw new Error('لا يوجد موديل يدعم قراءة الصور لهذا المفتاح');
+  return pick;
 }

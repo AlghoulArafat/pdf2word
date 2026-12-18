@@ -16,9 +16,9 @@ export async function getWorker() {
       errorHandler: e => console.warn('[ocr]', e),
     });
     await w.setParameters({
-      tessedit_pageseg_mode: '6',
+      tessedit_pageseg_mode: '4',
       preserve_interword_spaces: '1',
-      user_defined_dpi: '300',
+      user_defined_dpi: '200',
     });
     return w;
   })();
@@ -26,8 +26,9 @@ export async function getWorker() {
 }
 
 // يعيد {text, lines:[{text, conf, y, x, h}], conf}
-export async function ocrImage(source) {
+export async function ocrImage(source, { dpi = 200 } = {}) {
   const w = await getWorker();
+  try { await w.setParameters({ user_defined_dpi: String(dpi), tessedit_pageseg_mode: '4' }); } catch (e) {}
   const { data } = await w.recognize(source);
   const strip = t => String(t || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
   const lines = (data.lines || []).map(l => ({

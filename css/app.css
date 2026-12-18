@@ -250,3 +250,11 @@ button:focus-visible, .opt:focus-visible, .doc:focus-visible, input:focus-visibl
 #app[data-screen="import"] .grow-space { flex: 1 1 auto; min-height: 0; }
 #app[data-screen="import"] .progress { margin: 0 18px 10px; }
 #app[data-screen="import"] .btnrow { padding: 0 18px calc(18px + env(safe-area-inset-bottom)); margin-top: 0; }
+
+/* تنبيه داخل شاشة النتيجة */
+.warncard {
+  margin: 8px 18px 0; padding: 10px 14px; border-radius: 12px;
+  background: var(--amber-soft); border: 1px solid #F0DCB8; color: #7A4E0B;
+  font-size: 12.5px; line-height: 1.7; display: flex; flex-direction: column; gap: 4px;
+}
+.warncard .linkbtn { color: #7A4E0B; text-decoration: underline; font-size: 12.5px; padding: 2px 0; }

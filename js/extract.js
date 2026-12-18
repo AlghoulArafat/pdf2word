@@ -76,8 +76,9 @@ async function pageImages(page, pdfjsLib, storeImage, pageNo) {
   return out;
 }
 
-async function renderPage(page, vp, maxSide) {
-  const scale = Math.min(2.4, maxSide / Math.max(vp.width, vp.height));
+async function renderPage(page, vp, maxSide, dpi = 200) {
+  // دقة الرسم: ٢٠٠ نقطة/بوصة هي الأفضل قياسًا (انظر REPORT)؛ maxSide سقف أمان للصفحات الكبيرة
+  const scale = Math.min(dpi / 72, maxSide / Math.max(vp.width, vp.height));
   const v2 = page.getViewport({ scale });
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(v2.width);
@@ -155,6 +156,40 @@ export function textOf(blocks) {
   return parts.join('\n\n');
 }
 
+/** تصحيح محافظ لكلمات OCR: كلمة غير معروفة → أقرب كلمة قاموس واحدة بمسافة حرف واحد */
+export function correctWords(text, dict) {
+  if (!dict || !dict.size) return text;
+  const norm = w => w.replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\u064B-\u0652\u0640]/g, '');
+  const known = new Set();
+  for (const w of dict) known.add(norm(w));
+  const L = 'ابتثجحخدذرزسشصضطظعغفقكلمنهوي';
+  const M = /^([\u0621-\u064A]{4,})([^\u0621-\u064A]*)$/;
+  return String(text).split(/(\s+)/).map(tok => {
+    const m = M.exec(tok);
+    if (!m) return tok;
+    const core = m[1];
+    if (known.has(norm(core))) return tok;
+    const hits = new Set();
+    const push = c => { if (known.has(norm(c))) hits.add(c); };
+    for (let i = 0; i < core.length; i++) push(core.slice(0, i) + core.slice(i + 1));
+    for (let i = 0; i < core.length - 1; i++) push(core.slice(0, i) + core[i + 1] + core[i] + core.slice(i + 2));
+    for (let i = 0; i < core.length; i++) for (const ch of L) push(core.slice(0, i) + ch + core.slice(i + 1));
+    for (let i = 0; i <= core.length; i++) for (const ch of L) push(core.slice(0, i) + ch + core.slice(i));
+    return hits.size === 1 ? [...hits][0] + m[2] : tok;
+  }).join('');
+}
+
+/** نسبة الكلمات العربية الموجودة في القاموس — تكشف طبقة نص مبدّلة الحروف */
+export function dictRatio(text, dict) {
+  if (!dict || !dict.size) return { ratio: 1, tokens: 0 };
+  const norm = w => w.replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[\u064B-\u0652\u0640]/g, '');
+  const toks = String(text || '').match(/[\u0621-\u064A]{2,}/g) || [];
+  if (!toks.length) return { ratio: 1, tokens: 0 };
+  let hit = 0;
+  for (const t of toks) if (dict.has(t) || dict.has(norm(t))) hit++;
+  return { ratio: hit / toks.length, tokens: toks.length };
+}
+
 /** يفصل الكلمات العربية الملتصقة (تحتويعلى ← تحتوي على) بقاموس الكلمات */
 export function repairSpacing(text, dict) {
   if (!dict || !dict.size) return text;
@@ -199,12 +234,13 @@ export async function extractPdf(arrayBuffer, opts = {}) {
   const lib = await pdfjs();
   const high = quality !== 'fast';
   let dict = null;
-  if (high) { try { dict = await loadLexicon(); } catch (e) {} }
+  try { dict = await loadLexicon(); } catch (e) {}   // مطلوب أيضًا لكاشف الطبقة التالفة
 
   const task = lib.getDocument({ data: arrayBuffer, isEvalSupported: false, useSystemFonts: true });
   const pdf = await task.promise;
   const pages = [];
-  const stats = { repairedItems: 0, scannedPages: 0, totalPages: pdf.numPages, cloudPages: 0, images: 0, source: 'text' };
+  const stats = { repairedItems: 0, scannedPages: 0, totalPages: pdf.numPages, cloudPages: 0, cloudFailed: 0, garbagePages: 0, images: 0, source: 'text' };
+  const pageInfo = {};   // { صفحة: { reason, ratio } }
   const ocrPageSet = new Set();
   const pageImagesOut = [];
 
@@ -235,9 +271,21 @@ export async function extractPdf(arrayBuffer, opts = {}) {
     const imgs = await pageImages(page, lib, storeImage, p);
     stats.images += imgs.length;
 
-    if (charCount < 25) {
+    // طبقة نص موجودة لكنها مبدّلة الحروف (Word قديم) → نعاملها كصفحة مصوّرة
+    let broken = null;
+    if (charCount >= 25 && dict) {
+      const dr = dictRatio(items.filter(i => !i.space).map(i => i.str).join(' '), dict);
+      if (dr.tokens >= 15 && dr.ratio < 0.6) {
+        broken = dr;
+        stats.garbagePages++;
+        pageInfo[p] = { reason: 'broken-layer', ratio: Math.round(dr.ratio * 100), tokens: dr.tokens };
+      }
+    }
+
+    if (charCount < 25 || broken) {
       stats.scannedPages++;
       ocrPageSet.add(p);
+      if (!pageInfo[p]) pageInfo[p] = { reason: 'no-text' };
       onProgress(Math.round(((p - 0.4) / pdf.numPages) * 82), `صفحة ${p} مصوّرة — قراءة بصرية`);
       let done = false;
       if (cloud && cloud.enabled && cloud.key) {
@@ -253,13 +301,16 @@ export async function extractPdf(arrayBuffer, opts = {}) {
             done = true;
           }
         } catch (e) {
-          stats.cloudError = String(e && e.message || e);
+          const msg = String((e && e.message) || e);
+          stats.cloudError = msg;
+          stats.cloudFailed++;
+          (stats.cloudErrors || (stats.cloudErrors = [])).push({ page: p, message: msg });
         }
       }
       if (!done) {
         try {
-          const r = await renderPage(page, vp, high ? 2600 : 1600);
-          const ocr = await ocrImage(r.canvas);
+          const r = await renderPage(page, vp, high ? 2600 : 1600, 200);
+          const ocr = await ocrImage(r.canvas, { dpi: 200 });
           if (ocr.lines.length) pages.push({ ...ocrToPage({ ocr, scale: r.scale }, vp), images: imgs });
           else pages.push({ width: vp.width, height: vp.height, items: [], images: imgs });
           const pageImg = await storeImage(r.canvas.toDataURL('image/jpeg', 0.8));
@@ -287,7 +338,7 @@ export async function extractPdf(arrayBuffer, opts = {}) {
 
   // إصلاح التصاق الكلمات الناتج عن القراءة البصرية (بقاموس الكلمات)
   if (dict && dict.size && ocrPageSet.size) {
-    const fix = t => repairSpacing(t, dict);
+    const fix = t => correctWords(repairSpacing(t, dict), dict);
     blocks = blocks.map(b => {
       if (!ocrPageSet.has(b.page)) return b;
       if (b.text) return { ...b, text: fix(b.text) };
@@ -321,6 +372,7 @@ export async function extractPdf(arrayBuffer, opts = {}) {
 
   stats.source = stats.scannedPages === 0 ? 'text'
     : stats.scannedPages >= pdf.numPages ? 'ocr' : 'mixed';
+  stats.pageInfo = pageInfo;
   onProgress(100, 'تم');
-  return { blocks, pages: pdf.numPages, stats, pageImages: pageImagesOut };
+  return { blocks, pages: pdf.numPages, stats, pageImages: pageImagesOut, pageInfo };
 }

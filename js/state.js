@@ -13,7 +13,7 @@ export const S = {
     quality: 'high',      // high | fast
     cloud: false,
     cloudKey: '',
-    cloudModel: 'gemini-2.5-flash',
+    cloudModel: '',
     folder: 'التنزيلات',
     skipRunning: true,
   },

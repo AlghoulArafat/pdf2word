@@ -13,11 +13,22 @@ export function resultHTML() {
   const chars = arNum((d.text || '').replace(/\s/g, '').length);
   const scanned = (d.pageImages || []).length;
   const canCloud = !!(S.settings.cloud && S.settings.cloudKey && scanned);
+  const pi = d.pageInfo || {};
+  const ratios = Object.values(pi).filter(x => x.reason === 'broken-layer').map(x => x.ratio);
+  const warn = [];
+  if (d.garbagePages) {
+    const lo = ratios.length ? Math.min(...ratios) : 0;
+    const hi = ratios.length ? Math.max(...ratios) : 0;
+    const pw = d.garbagePages === 1 ? 'صفحة واحدة' : d.garbagePages === 2 ? 'صفحتين' : (d.garbagePages <= 10 ? arNum(d.garbagePages) + ' صفحات' : arNum(d.garbagePages) + ' صفحة');
+    warn.push(`طبقة النص تالفة في ${pw} (نسبة الكلمات المعروفة ${arNum(lo)}٪–${arNum(hi)}٪) — قُرئت بالصورة.`);
+  }
+  if (d.cloudError) warn.push('الوضع السحابي: ' + d.cloudError);
   return bar({
     title: 'النتيجة', sub: d.name, back: true,
     action: `<button class="iconbtn" data-act="rename" aria-label="إعادة تسمية">${ICONS.pencil}</button><button class="iconbtn" data-act="preview" aria-label="معاينة Word">${ICONS.eye}</button>`,
   }) + `
   <div class="resulthead">${badge}<span class="small muted">${arNum(d.pages)} صفحة · ${chars} حرفًا · ${arNum(c.headings)} عنوانًا</span><span class="spacer"></span>${canCloud ? `<button class="linkbtn" data-act="cloud-page-sheet">قراءة سحابية</button>` : ''}</div>
+  ${warn.length ? `<div class="warncard">${warn.map(w => `<div>${esc(w)}</div>`).join('')}${canCloud ? `<button class="linkbtn" data-act="cloud-all">اقرأ المستند كله بالسحابة</button>` : ''}</div>` : ''}
   <div class="textcard card"><div class="txt" id="fulltext">${esc(d.text)}</div></div>
   <div class="bottom-actions">
     <button class="btn amber" data-act="copy" id="copybtn">${ICONS.copy}<span>انسخ النص</span></button>
@@ -99,8 +110,9 @@ export function settingsHTML() {
       <button class="linkbtn" data-act="cloud-key">${st.cloudKey ? 'تغيير' : 'إضافة'}</button>
     </div>
     <div class="srow">
-      <div class="grow"><div class="t">الموديل</div><div class="d">${esc(st.cloudModel)}<br>يُرسل إلى Google: صورة الصفحة المصوّرة فقط، وقت التحويل.</div></div>
-      <button class="linkbtn" data-act="cloud-test">اختبار الاتصال</button>
+      <div class="grow"><div class="t">الموديل</div><div class="d">${st.cloudModel ? esc(st.cloudModel) : 'يُجلب من جوجل تلقائيًا'}<br>يُرسل إلى Google: صورة الصفحة المصوّرة فقط، وقت التحويل.</div></div>
+      <button class="linkbtn" data-act="cloud-model">تغيير</button>
+      <button class="linkbtn" data-act="cloud-test">اختبار</button>
     </div>` : ''}
     <div class="srow">
       <div class="grow"><div class="t">جودة الاستخراج</div>
@@ -131,7 +143,7 @@ export function settingsHTML() {
       <div>المطور: عرفات الغول</div>
       <div style="margin-top:4px">للتواصل:</div>
       <div><a href="tel:+201095979616" dir="ltr" style="unicode-bidi:isolate;letter-spacing:.5px">+20 109 597 9616</a></div>
-      <div>الإصدار 1.1.2</div>
+      <div>الإصدار 1.1.3</div>
     </div>
   </div>
   <div style="height:24px"></div>`;

@@ -7,7 +7,7 @@ import { extractPdf, textOf, countBlocks } from './extract.js';
 import { buildDocx } from './docx.js';
 import { makeZip } from './zip.js';
 import { saveFile, copyText } from './export.js';
-import { listModels, pickVisionModel, visionPage } from './cloud.js';
+import { listModels, pickVisionModel, visionPage, resolveModel } from './cloud.js';
 
 const app = document.getElementById('app');
 const picker = document.getElementById('filepick');
@@ -66,10 +66,23 @@ async function convert() {
   try {
     const buf = await p.file.arrayBuffer();
     const st = S.settings;
+    let cloudModel = st.cloudModel;
+    let cloudReady = !!(st.cloud && st.cloudKey);
+    let cloudNote = '';
+    if (cloudReady && !cloudModel) {
+      setProgress(3, 'جلب قائمة الموديلات من جوجل');
+      try {
+        cloudModel = await resolveModel(st.cloudKey, '');
+        await saveSetting('cloudModel', cloudModel);
+      } catch (e) {
+        cloudReady = false;
+        cloudNote = 'تعذّر جلب الموديلات: ' + (e && e.message ? e.message : 'خطأ');
+      }
+    }
     const res = await extractPdf(buf, {
       quality: st.quality,
       skipRunning: st.skipRunning !== false,
-      cloud: { enabled: !!st.cloud, key: st.cloudKey, model: st.cloudModel },
+      cloud: { enabled: cloudReady, key: st.cloudKey, model: cloudModel },
       onProgress: (pct, label) => setProgress(Math.min(99, pct), label),
       storeImage: async (dataUrl) => { const id = uid(); await store.putBlob(id, dataUrl); return id; },
     });
@@ -80,7 +93,11 @@ async function convert() {
       source: res.stats.source, createdAt: Date.now(), mode: S.mode,
       blocks, text, counts: countBlocks(blocks),
       cloudPages: res.stats.cloudPages || 0,
+      cloudFailed: res.stats.cloudFailed || 0,
+      cloudError: (res.stats.cloudErrors && res.stats.cloudErrors[0] && res.stats.cloudErrors[0].message) || cloudNote || '',
       pageImages: res.pageImages || [],
+      pageInfo: res.pageInfo || {},
+      garbagePages: res.stats.garbagePages || 0,
     };
     await store.putDoc(doc);
     S.doc = doc;
@@ -89,7 +106,8 @@ async function convert() {
     S.pending = null;
     setProgress(100, 'تم');
     go('result');
-    if (!text.trim()) toast('لم يُعثر على نص في هذا الملف', 'bad');
+    if (doc.cloudFailed) toast('الوضع السحابي فشل: ' + doc.cloudError, 'bad');
+    else if (!text.trim()) toast('لم يُعثر على نص في هذا الملف', 'bad');
     else if (doc.source === 'ocr') toast('قُرئ بالصورة: ' + arNum(res.stats.scannedPages) + ' صفحة');
   } catch (e) {
     S.busy = false;
@@ -228,6 +246,61 @@ function renameSheet() {
   };
 }
 
+function replacePageText(d, pageNo, text) {
+  const lines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
+  const newBlocks = lines.map(t => ({ kind: 'para', page: pageNo, text: t }));
+  const pageImgs = d.blocks.filter(b => b.page === pageNo && b.kind === 'image');
+  const out = [];
+  let inserted = false;
+  for (const b of d.blocks) {
+    if (b.page === pageNo) {
+      if (!inserted) { out.push(...pageImgs, ...newBlocks); inserted = true; }
+      continue;
+    }
+    out.push(b);
+  }
+  if (!inserted) out.push(...pageImgs, ...newBlocks);
+  d.blocks = out;
+  d.text = textOf(d.blocks);
+  d.counts = countBlocks(d.blocks);
+  if (d.pageInfo && d.pageInfo[pageNo]) d.pageInfo[pageNo].read = 'cloud';
+}
+
+async function cloudAllPages() {
+  const d = S.doc;
+  if (!d) return;
+  if (!S.settings.cloudKey) { toast('أضف مفتاح Gemini أولًا', 'bad'); return; }
+  const pages = (d.pageImages || []).map(x => x.page);
+  if (!pages.length) { toast('لا توجد صفحات محفوظة للقراءة السحابية', 'bad'); return; }
+  let model = S.settings.cloudModel;
+  if (!model) {
+    try { model = await resolveModel(S.settings.cloudKey, ''); await saveSetting('cloudModel', model); }
+    catch (e) { toast('تعذّر جلب الموديلات: ' + (e && e.message ? e.message : 'خطأ'), 'bad'); return; }
+  }
+  let ok = 0, fail = 0, lastErr = '';
+  for (let i = 0; i < pages.length; i++) {
+    const pg = pages[i];
+    toast('قراءة سحابية: صفحة ' + arNum(i + 1) + ' من ' + arNum(pages.length));
+    try {
+      const entry = d.pageImages.find(x => x.page === pg);
+      const dataUrl = await store.getBlob(entry.imageId);
+      const text = await visionPage(dataUrl, { key: S.settings.cloudKey, model });
+      if (!text || text.trim().length < 2) throw new Error('لم يرجع نص');
+      replacePageText(d, pg, text);
+      ok++;
+    } catch (e) { fail++; lastErr = (e && e.message) || 'خطأ'; }
+  }
+  d.cloudPages = (d.cloudPages || 0) + ok;
+  d.cloudFailed = (d.cloudFailed || 0) + fail;
+  if (fail) d.cloudError = lastErr;
+  await store.putDoc(d);
+  await refreshDocs();
+  render();
+  toast(fail
+    ? 'تمت ' + arNum(ok) + ' صفحة، وفشلت ' + arNum(fail) + ': ' + lastErr
+    : 'تمت قراءة ' + arNum(ok) + ' صفحة سحابيًا', fail ? 'bad' : 'good');
+}
+
 function cloudPageSheet() {
   const d = S.doc;
   if (!d) return;
@@ -249,6 +322,13 @@ function cloudPageSheet() {
   });
 }
 
+async function ensureModel() {
+  if (S.settings.cloudModel) return S.settings.cloudModel;
+  const m = await resolveModel(S.settings.cloudKey, '');
+  await saveSetting('cloudModel', m);
+  return m;
+}
+
 async function cloudPage(pageNo, btn, sheetEl) {
   const d = S.doc;
   if (!d) return;
@@ -260,24 +340,10 @@ async function cloudPage(pageNo, btn, sheetEl) {
   try {
     const dataUrl = await store.getBlob(entry.imageId);
     if (!dataUrl) throw new Error('الصورة غير موجودة');
-    const text = await visionPage(dataUrl, { key: S.settings.cloudKey, model: S.settings.cloudModel });
+    const model = await ensureModel();
+    const text = await visionPage(dataUrl, { key: S.settings.cloudKey, model });
     if (!text || text.trim().length < 2) throw new Error('لم يرجع نص من النموذج');
-    const lines = text.split(/\n+/).map(s => s.trim()).filter(Boolean);
-    const newBlocks = lines.map(t => ({ kind: 'para', page: pageNo, text: t }));
-    const pageImgs = d.blocks.filter(b => b.page === pageNo && b.kind === 'image');
-    const out = [];
-    let inserted = false;
-    for (const b of d.blocks) {
-      if (b.page === pageNo) {
-        if (!inserted) { out.push(...pageImgs, ...newBlocks); inserted = true; }
-        continue;
-      }
-      out.push(b);
-    }
-    if (!inserted) out.push(...pageImgs, ...newBlocks);
-    d.blocks = out;
-    d.text = textOf(d.blocks);
-    d.counts = countBlocks(d.blocks);
+    replacePageText(d, pageNo, text);
     d.cloudPages = (d.cloudPages || 0) + 1;
     await store.putDoc(d);
     await refreshDocs();
@@ -307,6 +373,25 @@ function cloudKeySheet() {
     w.remove();
     render();
     toast(v ? 'حُفظ المفتاح' : 'أُزيل المفتاح', v ? 'good' : '');
+  };
+}
+
+function modelSheet() {
+  const w = sheet(`
+    <h3>موديل الرؤية</h3>
+    <input type="text" id="modelin" value="${esc(S.settings.cloudModel)}" placeholder="يُجلب من جوجل تلقائيًا" dir="ltr" autocomplete="off">
+    <div class="hint">القائمة تأتي من جوجل (ListModels) بمفتاحك. اتركه فارغًا ليُختار موديل يدعم قراءة الصور تلقائيًا، أو اكتب اسمًا من القائمة.</div>
+    <div class="acts">
+      <button class="btn primary" data-k="save">حفظ</button>
+      <button class="btn ghost" data-k="cancel">إلغاء</button>
+    </div>`);
+  w.querySelector('[data-k=cancel]').onclick = () => w.remove();
+  w.querySelector('[data-k=save]').onclick = async () => {
+    const v = w.querySelector('#modelin').value.trim();
+    await saveSetting('cloudModel', v);
+    w.remove();
+    render();
+    toast(v ? 'حُفظ الموديل: ' + v : 'سيُختار الموديل تلقائيًا من جوجل', 'good');
   };
 }
 
@@ -385,7 +470,9 @@ app.addEventListener('click', async (e) => {
     else toast(on ? 'فُتح الوضع السحابي' : 'أُقفل الوضع السحابي — كل شيء يعمل دون اتصال');
   }
   else if (act === 'cloud-page-sheet') cloudPageSheet();
+  else if (act === 'cloud-all') cloudAllPages();
   else if (act === 'cloud-key') cloudKeySheet();
+  else if (act === 'cloud-model') modelSheet();
   else if (act === 'cloud-test') cloudTest();
   else if (act === 'quality') { await saveSetting('quality', el.dataset.v); render(); }
   else if (act === 'folder') chooseFolder();
