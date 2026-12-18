@@ -1,6 +1,9 @@
 // عامل خدمة نسخة الويب: يخزّن ملفات التطبيق محليًا ويعمل دون اتصال.
-// لا يُسجَّل داخل تطبيق أندرويد (الذي يخدم من 127.0.0.1) حتى لا يقدّم نسخة قديمة بعد التحديث.
-const CACHE = 'pdf2word-1.1.1';
+// الكاش مقتصر على بادئة هذا التطبيق فقط: Cache Storage مشترك على مستوى الأصل كله،
+// فلا نلمس كاش أي تطبيق آخر مستضاف على نفس الدومين.
+// ولا يُسجَّل داخل تطبيق أندرويد (الذي يخدم من 127.0.0.1) حتى لا يقدّم نسخة قديمة بعد التحديث.
+const PREFIX = 'pdf2word-';
+const CACHE = PREFIX + '1.1.2';
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll([
@@ -12,7 +15,9 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(
+        keys.filter(k => k.startsWith(PREFIX) && k !== CACHE).map(k => caches.delete(k))
+      ))
       .then(() => self.clients.claim())
   );
 });
@@ -21,10 +26,10 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
+    caches.open(CACHE).then(c => c.match(e.request).then(hit => hit || fetch(e.request).then(res => {
       const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
+      c.put(e.request, copy).catch(() => {});
       return res;
-    }).catch(() => caches.match('./index.html')))
+    }).catch(() => c.match('./index.html'))))
   );
 });

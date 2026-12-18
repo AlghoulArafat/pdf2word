@@ -131,7 +131,7 @@ export function settingsHTML() {
       <div>المطور: عرفات الغول</div>
       <div style="margin-top:4px">للتواصل:</div>
       <div><a href="tel:+201095979616" dir="ltr" style="unicode-bidi:isolate;letter-spacing:.5px">+20 109 597 9616</a></div>
-      <div>الإصدار 1.1.1</div>
+      <div>الإصدار 1.1.2</div>
     </div>
   </div>
   <div style="height:24px"></div>`;
