@@ -1,4 +1,4 @@
-// استخراج نص PDF العربي: pdf.js + إصلاحات مسموع + OCR على الجهاز + رؤية سحابية اختيارية.
+// استخراج نص PDF العربي: pdf.js + إصلاحات النص العربية المستخدمة من محرك مسموع + OCR على الجهاز + رؤية سحابية اختيارية.
 import { repairArabic, looksReversed } from './textfix.js';
 import { buildDoc } from './order.js';
 import { repairPdfText, dropRunningHeads } from './pdftext.js';

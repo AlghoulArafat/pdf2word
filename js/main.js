@@ -435,6 +435,13 @@ window.__back = function () {
   return 'exit';
 };
 
+// عامل الخدمة لنسخة الويب فقط — لا يعمل داخل تطبيق أندرويد (127.0.0.1)
+if ('serviceWorker' in navigator && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+}
+
 // للاختبارات ولجسر أندرويد
 window.PDF2WORD = {
   S, go, render, convert, exportDoc, copyAll, openDoc, refreshDocs, extractPdf, buildDocx, makeZip, textOf,
